@@ -13,12 +13,15 @@ restarted without interrupting what Sonos is playing. Change this file rarely.
 """
 import asyncio
 import os
+import re
 import time
 
 from aiohttp import web
 
 ICECAST_PASSWORD = os.environ["ICECAST_SOURCE_PASSWORD"]
-ALSA_DEVICE = os.environ.get("ALSA_DEVICE", "hw:CODEC")
+# "auto" records every USB audio input and mixes them, so a turntable, a tape deck or a CD
+# player can each just be played. Or list ALSA devices, comma-separated, e.g. "hw:CARD=CODEC".
+ALSA_DEVICE = os.environ.get("ALSA_DEVICE", "auto")
 GAIN_DB = float(os.environ.get("GAIN_DB", "0"))
 PORT = int(os.environ.get("AUDIO_PORT", "8001"))
 MOUNT = "turntable.mp3"
@@ -37,12 +40,21 @@ class Capture:
         self.flac_on = False
         self.flac_listeners = set()  # each a queue of raw audio for that listener's encoder
 
-    def command(self):
+    def command(self, devices):
         icecast = f"icecast://source:{ICECAST_PASSWORD}@localhost:8000/{MOUNT}"
+        inputs = []
+        for dev in devices:
+            inputs += ["-f", "alsa", "-ac", "2", "-ar", str(RATE), "-i", dev]
+        if len(devices) == 1:
+            mix = "[0:a]"
+        else:
+            # Each device keeps its own clock; resampling keeps them in step before mixing.
+            mix = "".join(f"[{i}:a]aresample=async=1000[in{i}];" for i in range(len(devices)))
+            mix += "".join(f"[in{i}]" for i in range(len(devices)))
+            mix += f"amix=inputs={len(devices)}:normalize=0,"
         return [
-            "ffmpeg", "-hide_banner", "-loglevel", "warning",
-            "-f", "alsa", "-ac", "2", "-ar", str(RATE), "-i", ALSA_DEVICE,
-            "-filter_complex", f"[0:a]volume={GAIN_DB}dB,asplit=2[mp3][pcm]",
+            "ffmpeg", "-hide_banner", "-loglevel", "warning", *inputs,
+            "-filter_complex", f"{mix}volume={GAIN_DB}dB,asplit=2[mp3][pcm]",
             "-map", "[mp3]", "-c:a", "libmp3lame", "-b:a", "320k",
             "-content_type", "audio/mpeg", "-ice_name", "Turntable", "-f", "mp3", icecast,
             "-map", "[pcm]", "-f", "s16le", "pipe:1",
@@ -50,8 +62,15 @@ class Capture:
 
     async def run(self):
         while True:
+            devices = capture_devices()
+            if not devices:
+                self.running = False
+                await asyncio.sleep(5)  # nothing plugged in yet
+                continue
+            print(f"recording from {', '.join(devices)}", flush=True)
             proc = await asyncio.create_subprocess_exec(
-                *self.command(), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                *self.command(devices), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            watch = asyncio.create_task(self.restart_on_new_devices(proc, devices))
             self.running = True
             self.captured, self.started = 0, time.monotonic()
             log_task = asyncio.create_task(self.read_log(proc))
@@ -64,10 +83,20 @@ class Capture:
             except asyncio.IncompleteReadError:
                 pass
             self.running = False
+            watch.cancel()
             await proc.wait()
             await log_task
             print(f"ffmpeg exited ({proc.returncode})", flush=True)
             await asyncio.sleep(3)
+
+    async def restart_on_new_devices(self, proc, devices):
+        """Pick up an input that's plugged in (or unplugged) while running."""
+        while proc.returncode is None:
+            await asyncio.sleep(15)
+            if capture_devices() != devices:
+                print("audio inputs changed; restarting the recording", flush=True)
+                proc.terminate()
+                return
 
     async def read_log(self, proc):
         """Keep ffmpeg's stderr drained; count capture overruns (dropped audio)."""
@@ -94,6 +123,22 @@ class Capture:
         if not on:
             for q in list(self.flac_listeners):
                 close(self.flac_listeners, q)
+
+
+def capture_devices():
+    """The ALSA devices to record from."""
+    if ALSA_DEVICE != "auto":
+        return [d.strip() for d in ALSA_DEVICE.split(",") if d.strip()]
+    devices = []
+    try:
+        for line in open("/proc/asound/cards"):
+            # e.g. " 2 [CODEC          ]: USB-Audio - USB Audio CODEC"
+            m = re.match(r"\s*\d+ \[(\S+)\s*\]: USB-Audio", line)
+            if m and os.path.exists(f"/proc/asound/{m.group(1)}/pcm0c"):  # has a capture side
+                devices.append(f"hw:CARD={m.group(1)}")
+    except OSError:
+        pass
+    return sorted(devices)
 
 
 def send(listeners, chunk):

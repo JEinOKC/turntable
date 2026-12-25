@@ -70,7 +70,7 @@ turntable ──USB──▶  │ ffmpeg ──MP3──▶ Icecast :8000/turnta
 |---|---|---|
 | `GAIN_DB` | `0` | Input boost in dB |
 | `VISUAL_DELAY` | `2.5` | Seconds to delay the visuals so they match Sonos |
-| `ALSA_DEVICE` | `hw:CODEC` | Capture device (`arecord -l` lists them) |
+| `ALSA_DEVICE` | `auto` | `auto` records every USB audio input and mixes them, e.g. a turntable plus a CD player through a USB interface. Or name devices, comma-separated (`arecord -l` lists them). |
 | `LASTFM_API_KEY`, `LASTFM_API_SECRET` | | Optional. From a [Last.fm API account](https://www.last.fm/api/account/create); enables scrobbling. |
 
 The switches on the control page, including which rooms auto-play, are saved to `~/.config/turntable/settings.json`. That file also holds `idle_minutes` (how long silence lasts before rooms stop and the screen sleeps).
