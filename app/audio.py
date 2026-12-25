@@ -22,6 +22,10 @@ ICECAST_PASSWORD = os.environ["ICECAST_SOURCE_PASSWORD"]
 # "auto" records every USB audio input and mixes them, so a turntable, a tape deck or a CD
 # player can each just be played. Or list ALSA devices, comma-separated, e.g. "hw:CARD=CODEC".
 ALSA_DEVICE = os.environ.get("ALSA_DEVICE", "auto")
+# Extra gain for particular inputs, by USB id, as "left,right" dB (or one number for both), e.g.
+# INPUT_GAINS="08bb:2902=18,20.5" for a CD player whose headphone output runs quiet. Boosting here
+# instead of on the interface's knobs avoids overdriving it.
+INPUT_GAINS = os.environ.get("INPUT_GAINS", "")
 GAIN_DB = float(os.environ.get("GAIN_DB", "0"))
 PORT = int(os.environ.get("AUDIO_PORT", "8001"))
 MOUNT = "turntable.mp3"
@@ -42,16 +46,19 @@ class Capture:
 
     def command(self, devices):
         icecast = f"icecast://source:{ICECAST_PASSWORD}@localhost:8000/{MOUNT}"
-        inputs = []
-        for dev in devices:
+        inputs, chains = [], []
+        for i, dev in enumerate(devices):
             inputs += ["-f", "alsa", "-ac", "2", "-ar", str(RATE), "-i", dev]
-        if len(devices) == 1:
-            mix = "[0:a]"
-        else:
-            # Each device keeps its own clock; resampling keeps them in step before mixing.
-            mix = "".join(f"[{i}:a]aresample=async=1000[in{i}];" for i in range(len(devices)))
-            mix += "".join(f"[in{i}]" for i in range(len(devices)))
-            mix += f"amix=inputs={len(devices)}:normalize=0,"
+            steps = []
+            if len(devices) > 1:
+                steps.append("aresample=async=1000")  # each device has its own clock
+            left, right = input_gain(dev)
+            if left or right:
+                steps.append(f"pan=stereo|c0={10 ** (left / 20):.4f}*c0|c1={10 ** (right / 20):.4f}*c1")
+            chains.append(f"[{i}:a]{','.join(steps) or 'anull'}[in{i}]")
+        mix = ";".join(chains) + ";" + "".join(f"[in{i}]" for i in range(len(devices)))
+        mix += f"amix=inputs={len(devices)}:normalize=0," if len(devices) > 1 else "anull,"
+        mix += "alimiter=limit=0.95:level=disabled,"  # catches any boosted peak before it clips
         return [
             "ffmpeg", "-hide_banner", "-loglevel", "warning", *inputs,
             "-filter_complex", f"{mix}volume={GAIN_DB}dB,asplit=2[mp3][pcm]",
@@ -123,6 +130,20 @@ class Capture:
         if not on:
             for q in list(self.flac_listeners):
                 close(self.flac_listeners, q)
+
+
+def input_gain(device):
+    """(left, right) extra dB for a device, from INPUT_GAINS by its USB id."""
+    card = device.split("CARD=")[-1].split(",")[0]
+    try:
+        usbid = open(f"/proc/asound/{card}/usbid").read().strip()
+    except OSError:
+        return 0.0, 0.0
+    for entry in INPUT_GAINS.split(";"):
+        if "=" in entry and entry.split("=")[0].strip() == usbid:
+            vals = [float(v) for v in entry.split("=", 1)[1].split(",")]
+            return vals[0], vals[-1]
+    return 0.0, 0.0
 
 
 def capture_devices():
