@@ -51,6 +51,8 @@ TREBLE_DB = -55
 # Static (hiss from an input turned right up) spreads its energy evenly across frequencies;
 # music doesn't. Spectral flatness measured on this setup: static 0.27–0.43, music under 0.05.
 STATIC_FLATNESS = 0.15
+STATIC_STOP_SECONDS = 10  # this long of nothing but loud static stops the rooms
+STATIC_DB = -45  # "loud" for that: well above the hiss of a normally set input (about -66)
 SOUND_SECONDS = 2  # sound must last this long before rooms auto-start
 GAP_SECONDS = 1.0  # a quiet stretch this long between loud parts counts as a new track
 # "Quiet" is relative to how loud the record has been: the surface noise between tracks
@@ -128,6 +130,7 @@ class Audio:
         self.running = False
         self.last_sound = 0.0
         self.loud_frames = collections.deque(maxlen=ACTIVE_WINDOW * FPS)
+        self.static_frames = collections.deque(maxlen=ACTIVE_WINDOW * FPS)
         self.recent = collections.deque(maxlen=CLIP_SECONDS * FPS)
         self.gaps = 0  # quiet gaps seen between tracks
         self.quiet_run = 0
@@ -206,7 +209,10 @@ class Audio:
         treble = float(np.mean(np.diff(samples) ** 2))
         self.treble_db = float(10 * np.log10(treble or 1e-12))
         self.avg_treble += (treble - self.avg_treble) * 0.03
-        loud = self.treble_db > TREBLE_DB and self.flatness(samples) < STATIC_FLATNESS
+        audible = self.treble_db > TREBLE_DB
+        flat = audible and self.flatness(samples) >= STATIC_FLATNESS
+        loud = audible and not flat
+        self.static_frames.append(flat and self.treble_db > STATIC_DB)
         self.loud_frames.append(loud)
         # Track gaps between songs. A pop or crackle is too short to count as sound (needs ~100 ms).
         if loud and self.level_db > self.music_db - GAP_DROP_DB / 2:
@@ -257,6 +263,11 @@ class Audio:
     @property
     def active_fraction(self):
         return sum(self.loud_frames) / self.loud_frames.maxlen
+
+    @property
+    def static(self):
+        """Loud static (an input turned right up with nothing playing), not music."""
+        return sum(self.static_frames) >= 0.7 * self.static_frames.maxlen
 
     @property
     def playing(self):
@@ -586,6 +597,7 @@ async def follow_music():
     sound_since = None
     quiet_since = time.monotonic()
     slept_from = None  # screen mode to restore when the music comes back
+    static_since, static_stopped = None, False
     while True:
         await asyncio.sleep(1)
         now = time.monotonic()
@@ -616,6 +628,19 @@ async def follow_music():
                     await blocking(stop_all)
                 except Exception as e:
                     print(f"auto-stop: {e}", flush=True)
+
+        # Loud static: stop the rooms quickly instead of blasting it for the usual idle wait.
+        if audio.static:
+            static_since = static_since or now
+            if now - static_since >= STATIC_STOP_SECONDS and not static_stopped:
+                static_stopped = True
+                print("loud static on the input; stopping the rooms", flush=True)
+                try:
+                    await blocking(stop_all)
+                except Exception as e:
+                    print(f"static stop: {e}", flush=True)
+        else:
+            static_since, static_stopped = None, False
 
         # Whoever picked themselves stops scrobbling after a quiet spell, even if no music came.
         if (lastfm.listeners and not playing
