@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Turntable">
-<link rel="stylesheet" href="/static/style.css?v=22">
+<link rel="stylesheet" href="/static/style.css?v=23">
 </head>
 <body>
 <main id="controls">
@@ -47,6 +47,7 @@
       <div id="auto-rooms" class="chips"></div>
     </div>
     <div class="setting"><span>Show song on visualizer</span><button class="toggle" data-key="song_overlay" aria-pressed="false"></button></div>
+    <div class="setting"><span>Lock Pi screen<small>Display only: touches on the Pi do nothing</small></span><button class="toggle" data-key="screen_lock" aria-pressed="false"></button></div>
     <div class="setting"><span>Sleep Pi screen when idle</span><button class="toggle" data-key="screen_sleep" aria-pressed="false"></button></div>
     <div class="setting" id="lastfm" hidden>
       <span>Last.fm accounts<small id="lastfm-accounts"></small></span>
@@ -80,6 +81,7 @@
   </div>
 </section>
 <div id="dark" hidden></div>
-<script src="/static/app.js?v=31"></script>
+<div id="lock" hidden></div>
+<script src="/static/app.js?v=32"></script>
 </body>
 </html>

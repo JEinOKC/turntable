@@ -48,6 +48,9 @@ WAVE_POINTS = 96
 # makes rumble around -45 dB but almost nothing above it, while music is full of treble.
 # Measured: run-out groove -73 dB. Music: not yet measured.
 TREBLE_DB = -55
+# Static (hiss from an input turned right up) spreads its energy evenly across frequencies;
+# music doesn't. Spectral flatness measured on this setup: static 0.27–0.43, music under 0.05.
+STATIC_FLATNESS = 0.15
 SOUND_SECONDS = 2  # sound must last this long before rooms auto-start
 GAP_SECONDS = 1.0  # a quiet stretch this long between loud parts counts as a new track
 # "Quiet" is relative to how loud the record has been: the surface noise between tracks
@@ -91,6 +94,7 @@ DEFAULT_SETTINGS = {
     "auto_rooms": [],  # chosen on the control page
     "screen_sleep": True,
     "song_overlay": True,
+    "screen_lock": False,  # Pi screen display-only (child lock)
     "idle_minutes": 5,
     "flac": False,
 }
@@ -129,6 +133,9 @@ class Audio:
         self.quiet_run = 0
         self.loud_run = 0
         self.music_db = -30.0  # running level of the music itself
+        self.flat_window = np.hanning(FRAME)
+        flat_freqs = np.fft.rfftfreq(FRAME, 1 / RATE)
+        self.flat_band = (flat_freqs > 200) & (flat_freqs < 12000)
         # Sound profile for spotting song changes (being measured; doesn't trigger anything yet).
         freqs = np.fft.rfftfreq(FRAME, 1 / RATE)
         edges = np.geomspace(60, 16000, PROFILE_BANDS + 1)
@@ -199,7 +206,7 @@ class Audio:
         treble = float(np.mean(np.diff(samples) ** 2))
         self.treble_db = float(10 * np.log10(treble or 1e-12))
         self.avg_treble += (treble - self.avg_treble) * 0.03
-        loud = self.treble_db > TREBLE_DB
+        loud = self.treble_db > TREBLE_DB and self.flatness(samples) < STATIC_FLATNESS
         self.loud_frames.append(loud)
         # Track gaps between songs. A pop or crackle is too short to count as sound (needs ~100 ms).
         if loud and self.level_db > self.music_db - GAP_DROP_DB / 2:
@@ -219,6 +226,11 @@ class Audio:
         if self.clients:
             # Average groups of 4 samples: 44.1 kHz down to the visualizer's 11 kHz.
             self.analyse_vis(samples[: len(samples) // 4 * 4].reshape(-1, 4).mean(axis=1))
+
+    def flatness(self, samples):
+        """How noise-like a frame is: 0 for a pure tone, near 1 for white noise."""
+        p = (np.abs(np.fft.rfft(samples * self.flat_window)) ** 2)[self.flat_band] + 1e-20
+        return float(np.exp(np.mean(np.log(p))) / np.mean(p))
 
     def measure_profile(self, samples):
         """Once a second, log how different the last 10 s sound from the 10 s before."""
@@ -726,7 +738,7 @@ async def get_screen(request):
     global kiosk_seen
     if "kiosk" in request.query:
         kiosk_seen = time.monotonic()
-    return web.json_response(screen)
+    return web.json_response({**screen, "locked": settings["screen_lock"]})
 
 
 @routes.post("/api/screen/touch")
@@ -760,7 +772,7 @@ async def get_settings(request):
 @routes.post("/api/settings")
 async def post_settings(request):
     body = await request.json()
-    for key in ("auto_play", "screen_sleep", "song_overlay"):
+    for key in ("auto_play", "screen_sleep", "song_overlay", "screen_lock"):
         if isinstance(body.get(key), bool):
             settings[key] = body[key]
     if isinstance(body.get("auto_rooms"), list):

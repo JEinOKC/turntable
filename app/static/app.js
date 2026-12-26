@@ -416,6 +416,7 @@ function applyScreen(st) {
 async function followScreen() {
   try {
     const st = await api("/api/screen?kiosk");
+    $("lock").hidden = !st.locked;
     if (!screenState || st.mode !== screenState.mode || st.style !== screenState.style) applyScreen(st);
     screenState = st;
   } catch {}
